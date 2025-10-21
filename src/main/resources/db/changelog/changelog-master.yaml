@@ -1,0 +1,196 @@
+databaseChangeLog:
+  - changeSet:
+      id: 0001-tenants
+      author: flmendes
+      changes:
+        - createTable:
+            tableName: tenants
+            columns:
+              - column: { name: tenant_id, type: uuid, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: name, type: varchar(120), constraints: { nullable: false } }
+              - column: { name: status, type: varchar(20), defaultValue: 'ACTIVE' }
+              - column: { name: created_at, type: timestamptz, defaultValueComputed: now() }
+  - changeSet:
+      id: 0002-customers
+      author: flmendes
+      changes:
+        - createTable:
+            tableName: customers
+            columns:
+              - column: { name: customer_id, type: uuid, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: tenant_id, type: uuid, constraints: { nullable: false } }
+              - column: { name: person_type, type: varchar(2), constraints: { nullable: false } } # PF/PJ
+              - column: { name: full_name, type: varchar(150) }
+              - column: { name: legal_name, type: varchar(150) }
+              - column: { name: trade_name, type: varchar(150) }
+              - column: { name: cpf, type: varchar(14) }
+              - column: { name: cnpj, type: varchar(18) }
+              - column: { name: document_enc, type: bytea }
+              - column: { name: birth_date, type: date }
+              - column: { name: foundation_date, type: date }
+              - column: { name: email, type: varchar(150) }
+              - column: { name: phone_e164, type: varchar(20) }
+              - column: { name: kyc_status, type: varchar(20), defaultValue: 'PENDING' }
+              - column: { name: kyc_updated_at, type: timestamptz }
+              - column: { name: is_active, type: boolean, defaultValueBoolean: true }
+              - column: { name: created_at, type: timestamptz, defaultValueComputed: now() }
+              - column: { name: updated_at, type: timestamptz }
+              - column: { name: created_by, type: varchar(80) }
+              - column: { name: updated_by, type: varchar(80) }
+        - addForeignKeyConstraint:
+            baseTableName: customers
+            baseColumnNames: tenant_id
+            referencedTableName: tenants
+            referencedColumnNames: tenant_id
+            constraintName: fk_customers_tenant
+        - createIndex:
+            tableName: customers
+            indexName: idx_customers_tenant_email
+            unique: true
+            columns:
+              - column: { name: tenant_id }
+              - column: { name: email }
+        - createIndex:
+            tableName: customers
+            indexName: uq_customers_tenant_cpf
+            unique: true
+            columns:
+              - column: { name: tenant_id }
+              - column: { name: cpf }
+        - createIndex:
+            tableName: customers
+            indexName: uq_customers_tenant_cnpj
+            unique: true
+            columns:
+              - column: { name: tenant_id }
+              - column: { name: cnpj }
+        - addUniqueConstraint:
+            tableName: customers
+            columnNames: tenant_id, customer_id
+            constraintName: uq_customers_tenant_customer_id
+  - changeSet:
+      id: 0003-customer-address
+      author: flmendes
+      changes:
+        - createTable:
+            tableName: customer_address
+            columns:
+              - column: { name: address_id, type: uuid, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: tenant_id, type: uuid, constraints: { nullable: false } }
+              - column: { name: customer_id, type: uuid, constraints: { nullable: false } }
+              - column: { name: type, type: varchar(20), constraints: { nullable: false } }
+              - column: { name: street, type: varchar(200), constraints: { nullable: false } }
+              - column: { name: number, type: varchar(30) }
+              - column: { name: city, type: varchar(80), constraints: { nullable: false } }
+              - column: { name: state, type: varchar(40), constraints: { nullable: false } }
+              - column: { name: zip, type: varchar(20), constraints: { nullable: false } }
+              - column: { name: country, type: varchar(2), defaultValue: 'BR' }
+        - addForeignKeyConstraint:
+            baseTableName: customer_address
+            baseColumnNames: tenant_id, customer_id
+            referencedTableName: customers
+            referencedColumnNames: tenant_id, customer_id
+            constraintName: fk_address_customer
+        - createIndex:
+            tableName: customer_address
+            indexName: idx_address_customer
+            columns:
+              - column: { name: tenant_id }
+              - column: { name: customer_id }
+  - changeSet:
+      id: 0004-outbox
+      author: flmendes
+      changes:
+        - createTable:
+            tableName: outbox_event
+            columns:
+              - column: { name: id, type: uuid, constraints: { primaryKey: true, nullable: false } }
+              - column: { name: tenant_id, type: uuid, constraints: { nullable: false } }
+              - column: { name: aggregate_type, type: varchar(60), constraints: { nullable: false } }
+              - column: { name: aggregate_id, type: uuid, constraints: { nullable: false } }
+              - column: { name: event_type, type: varchar(60), constraints: { nullable: false } }
+              - column: { name: payload_json, type: jsonb, constraints: { nullable: false } }
+              - column: { name: created_at, type: timestamptz, defaultValueComputed: now() }
+              - column: { name: processed_at, type: timestamptz }
+        - createIndex:
+            tableName: outbox_event
+            indexName: idx_outbox_pending
+            columns:
+              - column: { name: processed_at }
+
+  - changeSet:
+      id: rls-enable-customers
+      author: flmendes
+      changes:
+        - sql: |
+            -- Habilita RLS
+            ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+            
+            -- SELECT/UPDATE/DELETE: só linhas do tenant em sessão
+            DROP POLICY IF EXISTS rls_customers_tenant ON customers;
+            CREATE POLICY rls_customers_tenant
+            ON customers
+            USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+            
+            -- INSERT: só permite inserir com tenant_id = sessão
+            DROP POLICY IF EXISTS rls_customers_insert ON customers;
+            CREATE POLICY rls_customers_insert
+            ON customers
+            FOR INSERT
+            WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+            
+            -- Opcional: bloquear acesso sem tenant em sessão (defesa extra)
+            REVOKE ALL ON customers FROM PUBLIC;
+
+  - changeSet:
+      id: rls-enable-address
+      author: flmendes
+      changes:
+        - sql: |
+            ALTER TABLE customer_address ENABLE ROW LEVEL SECURITY;
+            DROP POLICY IF EXISTS rls_address_tenant ON customer_address;
+            CREATE POLICY rls_address_tenant
+            ON customer_address
+            USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+            DROP POLICY IF EXISTS rls_address_insert ON customer_address;
+            CREATE POLICY rls_address_insert
+            ON customer_address
+            FOR INSERT
+            WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+  - changeSet:
+      id: rls-enable-outbox
+      author: flmendes
+      changes:
+        - sql: |
+            ALTER TABLE outbox_event ENABLE ROW LEVEL SECURITY;
+            DROP POLICY IF EXISTS rls_outbox_tenant ON outbox_event;
+            CREATE POLICY rls_outbox_tenant
+            ON outbox_event
+            USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+            DROP POLICY IF EXISTS rls_outbox_insert ON outbox_event;
+            CREATE POLICY rls_outbox_insert
+            ON outbox_event
+            FOR INSERT
+            WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+  - changeSet:
+      id: 0005-insert-tenant-1
+      author: flmendes
+      changes:
+        - insert:
+            tableName: tenants
+            columns:
+              - column: { name: tenant_id, value: 'e4fecd9d-43bb-40da-9181-77bab211f29d' }
+              - column: { name: name, value: 'tenant-1' }
+              - column: { name: status, value: 'ACTIVE' }
+  - changeSet:
+      id: 0006-insert-tenant-2
+      author: flmendes
+      changes:
+        - insert:
+            tableName: tenants
+            columns:
+              - column: { name: tenant_id, value: 'd74fc415-661a-46f4-9e64-c6284c18eba1' }
+              - column: { name: name, value: 'tenant-2' }
+              - column: { name: status, value: 'ACTIVE' }
